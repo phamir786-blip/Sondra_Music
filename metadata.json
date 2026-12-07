@@ -1,0 +1,6 @@
+{
+  "name": "Sondra",
+  "description": "100% offline audiophile music player with all-format FFmpeg playback and pro Float32 DSP by Amir.Inc",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
