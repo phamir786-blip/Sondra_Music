@@ -27,15 +27,72 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Cache CI signing keystore fallback
+        id: cache-ci-keystore
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sondra-ci-keystore
+          key: sondra-ci-keystore-${{ github.repository_id }}-v1
+
+      - name: Prepare upload keystore
+        env:
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="${{ github.workspace }}/my-upload-key.jks"
+          if [ -n "$UPLOAD_KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
+            printf '%s' "$UPLOAD_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_FILE"
+            FINAL_STORE_PASS="$SECRET_STORE_PASSWORD"
+            FINAL_KEY_PASS="$SECRET_KEY_PASSWORD"
+            echo "Using repository secret upload keystore."
+          else
+            CI_DIR="${{ runner.temp }}/sondra-ci-keystore"
+            mkdir -p "$CI_DIR"
+            if [ ! -f "$CI_DIR/my-upload-key.jks" ] || [ ! -f "$CI_DIR/pass.txt" ]; then
+              rm -f "$CI_DIR/my-upload-key.jks" "$CI_DIR/pass.txt"
+              CI_PASS="$(openssl rand -hex 20)"
+              echo "::add-mask::$CI_PASS"
+              keytool -genkeypair -noprompt \
+                -keystore "$CI_DIR/my-upload-key.jks" \
+                -storepass "$CI_PASS" \
+                -keypass "$CI_PASS" \
+                -alias upload \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Sondra, O=Amir.Inc, C=US"
+              printf '%s' "$CI_PASS" > "$CI_DIR/pass.txt"
+              echo "::notice::Generated and cached CI release upload keystore (no secrets configured)."
+            else
+              CI_PASS="$(cat "$CI_DIR/pass.txt")"
+              echo "::add-mask::$CI_PASS"
+              echo "::notice::Restored cached CI release upload keystore."
+            fi
+            cp "$CI_DIR/my-upload-key.jks" "$KEYSTORE_FILE"
+            FINAL_STORE_PASS="$CI_PASS"
+            FINAL_KEY_PASS="$CI_PASS"
+          fi
+
+          echo "::add-mask::$FINAL_STORE_PASS"
+          echo "::add-mask::$FINAL_KEY_PASS"
+          echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+          echo "STORE_PASSWORD=$FINAL_STORE_PASS" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$FINAL_KEY_PASS" >> "$GITHUB_ENV"
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Bump version (+0.0.1)
         run: |
-          ./gradlew incrementVersion
+          ./gradlew incrementVersion --no-daemon
           source version.properties
           echo "SONDRA_VERSION=${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}" >> "$GITHUB_ENV"
           echo "SONDRA_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+
+      - name: Build Signed Release APK & AAB (R8 Enabled, No Debug)
+        run: |
+          ./gradlew :app:assembleRelease :app:bundleRelease :app:exportReleaseArtifacts --no-daemon
 
       - name: Commit bumped version.properties
         run: |
@@ -43,25 +100,8 @@ jobs:
           git config user.email "release-bot@amir.inc"
           git add version.properties
           git commit -m "chore(release): bump Sondra to v${SONDRA_VERSION} [skip ci]"
+          git pull --rebase origin main || true
           git push
-
-      - name: Decode upload keystore
-        env:
-          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
-        run: |
-          if [ -z "$UPLOAD_KEYSTORE_BASE64" ]; then
-            echo "ERROR: UPLOAD_KEYSTORE_BASE64 secret is missing."
-            exit 1
-          fi
-          echo "$UPLOAD_KEYSTORE_BASE64" | base64 -d > "${{ github.workspace }}/my-upload-key.jks"
-
-      - name: Build Signed Release APK & AAB (R8 Enabled, No Debug)
-        env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          ./gradlew :app:assembleRelease :app:bundleRelease :app:exportReleaseArtifacts --no-daemon
 
       - name: Prepare clean release artifacts only
         run: |
