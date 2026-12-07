@@ -1,5 +1,13 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.io.StringReader
 import java.util.Properties
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.TaskAction
 
 plugins {
   alias(libs.plugins.android.application)
@@ -9,10 +17,12 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
-val versionPropsFile = rootProject.file("version.properties")
+val versionPropsFile = rootProject.layout.projectDirectory.file("version.properties")
+val versionPropsText = providers.fileContents(versionPropsFile).asText.orElse("")
 val versionProps = Properties().apply {
-  if (versionPropsFile.exists()) {
-    versionPropsFile.inputStream().use { load(it) }
+  val text = versionPropsText.get()
+  if (text.isNotEmpty()) {
+    load(StringReader(text))
   }
 }
 
@@ -94,24 +104,23 @@ android {
   }
 }
 
-tasks.register("incrementVersion") {
-  group = "versioning"
-  description = "Increments Sondra patch version by +0.0.1 and versionCode by +1 in version.properties"
-  doLast {
+abstract class IncrementVersionTask : DefaultTask() {
+  @get:Internal
+  abstract val versionFile: RegularFileProperty
+
+  @TaskAction
+  fun increment() {
+    val file = versionFile.get().asFile
     val props = Properties().apply {
-      if (versionPropsFile.exists()) {
-        versionPropsFile.inputStream().use { load(it) }
+      if (file.exists()) {
+        file.inputStream().use { load(it) }
       }
     }
     val major = props.getProperty("VERSION_MAJOR", "1").toInt()
     val minor = props.getProperty("VERSION_MINOR", "0").toInt()
     val patch = props.getProperty("VERSION_PATCH", "1").toInt() + 1
     val code = props.getProperty("VERSION_CODE", "1").toInt() + 1
-    props.setProperty("VERSION_MAJOR", major.toString())
-    props.setProperty("VERSION_MINOR", minor.toString())
-    props.setProperty("VERSION_PATCH", patch.toString())
-    props.setProperty("VERSION_CODE", code.toString())
-    versionPropsFile.writer().use { writer ->
+    file.writer().use { writer ->
       writer.write("VERSION_MAJOR=$major\n")
       writer.write("VERSION_MINOR=$minor\n")
       writer.write("VERSION_PATCH=$patch\n")
@@ -121,21 +130,42 @@ tasks.register("incrementVersion") {
   }
 }
 
-tasks.register("exportReleaseArtifacts") {
-  group = "publishing"
-  description = "Copies signed release APK and AAB with versioned Sondra filenames and removes debug extras"
-  doLast {
-    val outDir = layout.buildDirectory.dir("release-artifacts").get().asFile
+abstract class ExportReleaseArtifactsTask : DefaultTask() {
+  @get:Input
+  abstract val versionName: Property<String>
+
+  @get:Internal
+  abstract val buildDirProp: DirectoryProperty
+
+  @TaskAction
+  fun exportArtifacts() {
+    val buildDir = buildDirProp.get().asFile
+    val outDir = buildDir.resolve("release-artifacts")
     outDir.mkdirs()
-    val apkSrc = layout.buildDirectory.file("outputs/apk/release/app-release.apk").get().asFile
-    val aabSrc = layout.buildDirectory.file("outputs/bundle/release/app-release.aab").get().asFile
+    val ver = versionName.get()
+    val apkSrc = buildDir.resolve("outputs/apk/release/app-release.apk")
+    val aabSrc = buildDir.resolve("outputs/bundle/release/app-release.aab")
     if (apkSrc.exists()) {
-      apkSrc.copyTo(File(outDir, "Sondra $appVersionName.apk"), overwrite = true)
+      apkSrc.copyTo(outDir.resolve("Sondra $ver.apk"), overwrite = true)
     }
     if (aabSrc.exists()) {
-      aabSrc.copyTo(File(outDir, "Sondra $appVersionName.aab"), overwrite = true)
+      aabSrc.copyTo(outDir.resolve("Sondra $ver.aab"), overwrite = true)
     }
   }
+}
+
+tasks.register<IncrementVersionTask>("incrementVersion") {
+  group = "versioning"
+  description = "Increments Sondra patch version by +0.0.1 and versionCode by +1 in version.properties"
+  versionFile.set(versionPropsFile)
+}
+
+tasks.register<ExportReleaseArtifactsTask>("exportReleaseArtifacts") {
+  group = "publishing"
+  description = "Copies signed release APK and AAB with versioned Sondra filenames and removes debug extras"
+  versionName.set(appVersionName)
+  buildDirProp.set(layout.buildDirectory)
+  mustRunAfter("assembleRelease", "bundleRelease")
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
